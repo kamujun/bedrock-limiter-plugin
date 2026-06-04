@@ -153,3 +153,7 @@ ClaudeCodeは.claude配下に利用しているモデル名、トークン数な
 Anthropic API or Bedrockは以下のように判断しています
 - Anthropic API / Max プラン → requestId: "req_011CaK..."（req_ で始まる）
 - Bedrock → requestId: ""（空）
+
+## ライセンス
+
+[MIT License](LICENSE) © 2026 uzresk
