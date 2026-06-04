@@ -131,6 +131,10 @@ func fetchLitellmPricing() (map[string]modelPricing, error) {
 	}
 
 	result := make(map[string]modelPricing)
+	// 同一モデルがリージョン接頭辞の有無で複数キーに分かれ、正規化後に衝突する。
+	// Claude Code はクロスリージョン推論プロファイル(us. 等)を使うため、
+	// 衝突時はリージョン版の価格を優先する。
+	regionSourced := make(map[string]bool)
 	for key, val := range raw {
 		m, ok := val.(map[string]any)
 		if !ok {
@@ -141,14 +145,21 @@ func fetchLitellmPricing() (map[string]modelPricing, error) {
 		}
 
 		normalized := key
+		hasRegion := false
 		for _, prefix := range []string{"us.", "eu.", "au.", "apac.", "global."} {
 			if strings.HasPrefix(normalized, prefix) {
 				normalized = normalized[len(prefix):]
+				hasRegion = true
 				break
 			}
 		}
 		if strings.HasPrefix(normalized, "anthropic.") {
 			normalized = normalized[len("anthropic."):]
+		}
+
+		// 既にリージョン版を採用済みで、今回が非リージョン版なら上書きしない。
+		if _, exists := result[normalized]; exists && regionSourced[normalized] && !hasRegion {
+			continue
 		}
 
 		toPerMillion := func(k string) float64 {
@@ -161,6 +172,7 @@ func fetchLitellmPricing() (map[string]modelPricing, error) {
 			CacheWrite: toPerMillion("cache_creation_input_token_cost"),
 			CacheRead:  toPerMillion("cache_read_input_token_cost"),
 		}
+		regionSourced[normalized] = hasRegion
 	}
 	if len(result) == 0 {
 		return nil, fmt.Errorf("no bedrock entries found")
@@ -363,12 +375,15 @@ func cmdStatus(cfg appConfig, pricing map[string]modelPricing) {
 	if !cfg.BedrockOnly {
 		modeLabel = "全プロバイダ"
 	}
-	cacheLabel := "フォールバック"
-	if _, err := os.Stat(cachePricingFile()); err == nil {
-		cacheLabel = "LiteLLM キャッシュ"
+	cacheLabel := "LiteLLM キャッシュ"
+	if len(pricing) == 0 {
+		cacheLabel = "概算（価格データ取得失敗）"
 	}
 
 	fmt.Printf("集計対象: %s  |  料金データ: %s\n", modeLabel, cacheLabel)
+	if len(pricing) == 0 {
+		fmt.Println("⚠️ 価格データを取得できませんでした。概算値で表示しています。ネットワーク接続を確認してください。")
+	}
 	fmt.Printf("今日の使用コスト:  $%.4f / $%.2f (%.1f%%)  [%s]\n",
 		daily, cfg.DailyLimitUSD, ratio(daily, cfg.DailyLimitUSD)*100, buildBar(ratio(daily, cfg.DailyLimitUSD), 20))
 	fmt.Printf("今月の使用コスト:  $%.4f / $%.2f (%.1f%%) [%s]\n",
@@ -386,6 +401,12 @@ func cmdCheck(cfg appConfig, pricing map[string]modelPricing) {
 
 	var warnings []string
 	blocked := false
+
+	if len(pricing) == 0 {
+		warnings = append(warnings,
+			"⚠️ 価格データを取得できませんでした。概算値でコストを計算しています。"+
+				"ネットワーク接続を確認してください（オンラインに復帰すれば自動で再取得します）。")
+	}
 
 	if daily >= cfg.DailyLimitUSD {
 		fmt.Fprintf(os.Stderr, "⛔ 日次コスト上限超過: $%.4f / $%.2f\n", daily, cfg.DailyLimitUSD)

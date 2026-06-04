@@ -31,12 +31,8 @@ Claude Code を Amazon Bedrock 経由で使用するときの**日次・月次�
 
 インストール後、`/cost-status` を実行して動作確認してください。
 
-動作確認できたら、初回のみ料金キャッシュを取得してください。
-
-```bash
-PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.2.0
-"$PLUGIN_ROOT/hooks/bedrock_limiter.sh" --update-pricing
-```
+料金データは初回プロンプト送信時に自動取得され、以後は約7日ごとに自動更新されます。手動操作は不要です。
+（取得に失敗した場合は概算値で計算し、その旨を通知します。オンラインに復帰すれば自動で再取得します。）
 
 ## 設定
 
@@ -61,12 +57,12 @@ PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.2.0
 ## 使用量確認
 
 ```bash
-PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.2.0
+PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.3.0
 
 # コマンドラインから確認
 "$PLUGIN_ROOT/hooks/bedrock_limiter.sh" --status
 
-# 料金キャッシュを手動更新
+# 料金キャッシュを手動更新（通常は不要。自動更新されます）
 "$PLUGIN_ROOT/hooks/bedrock_limiter.sh" --update-pricing
 ```
 
