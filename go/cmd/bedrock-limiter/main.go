@@ -291,7 +291,9 @@ func scanFile(filePath, today, month string, pricing map[string]modelPricing, be
 	return
 }
 
-func scanCosts(today, month string, pricing map[string]modelPricing, bedrockOnly bool) (daily, monthly float64) {
+// scanCosts は当日・当月のコストを集計する。subDaily / subMonthly は
+// そのうちサブエージェント（Task ツール）が消費した分の内訳。
+func scanCosts(today, month string, pricing map[string]modelPricing, bedrockOnly bool) (daily, monthly, subDaily, subMonthly float64) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
@@ -319,6 +321,10 @@ func scanCosts(today, month string, pricing map[string]modelPricing, bedrockOnly
 		fd, fm := scanFile(path, today, month, pricing, bedrockOnly)
 		daily += fd
 		monthly += fm
+		if strings.Contains(filepath.ToSlash(path), "/subagents/") {
+			subDaily += fd
+			subMonthly += fm
+		}
 		return nil
 	})
 	return
@@ -358,8 +364,8 @@ func cmdStatus(cfg appConfig, pricing map[string]modelPricing) {
 	today, month := localDateStrings()
 	prevMonth := time.Now().AddDate(0, -1, 0).Format("2006-01")
 
-	daily, monthly := scanCosts(today, month, pricing, cfg.BedrockOnly)
-	_, prevMonthly := scanCosts("", prevMonth, pricing, cfg.BedrockOnly)
+	daily, monthly, subDaily, subMonthly := scanCosts(today, month, pricing, cfg.BedrockOnly)
+	_, prevMonthly, _, _ := scanCosts("", prevMonth, pricing, cfg.BedrockOnly)
 
 	ratio := func(cost, limit float64) float64 {
 		if limit > 0 {
@@ -383,8 +389,10 @@ func cmdStatus(cfg appConfig, pricing map[string]modelPricing) {
 	}
 	fmt.Printf("今日の使用コスト:  $%.4f / $%.2f (%.1f%%)  [%s]\n",
 		daily, cfg.DailyLimitUSD, ratio(daily, cfg.DailyLimitUSD)*100, buildBar(ratio(daily, cfg.DailyLimitUSD), 20))
+	fmt.Printf("  └ うちサブエージェント: $%.4f\n", subDaily)
 	fmt.Printf("今月の使用コスト:  $%.4f / $%.2f (%.1f%%) [%s]\n",
 		monthly, cfg.MonthlyLimitUSD, ratio(monthly, cfg.MonthlyLimitUSD)*100, buildBar(ratio(monthly, cfg.MonthlyLimitUSD), 20))
+	fmt.Printf("  └ うちサブエージェント: $%.4f\n", subMonthly)
 	fmt.Printf("先月の使用コスト:  $%.4f / $%.2f (%.1f%%) [%s]\n",
 		prevMonthly, cfg.MonthlyLimitUSD, ratio(prevMonthly, cfg.MonthlyLimitUSD)*100, buildBar(ratio(prevMonthly, cfg.MonthlyLimitUSD), 20))
 	fmt.Printf("\n設定ファイル: %s\n", configFile())
@@ -393,7 +401,7 @@ func cmdStatus(cfg appConfig, pricing map[string]modelPricing) {
 
 func cmdCheck(cfg appConfig, pricing map[string]modelPricing) {
 	today, month := localDateStrings()
-	daily, monthly := scanCosts(today, month, pricing, cfg.BedrockOnly)
+	daily, monthly, _, _ := scanCosts(today, month, pricing, cfg.BedrockOnly)
 	warnPct := float64(cfg.WarnPercent) / 100.0
 
 	var warnings []string
