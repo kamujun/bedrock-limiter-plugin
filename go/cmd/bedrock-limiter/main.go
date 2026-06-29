@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -248,82 +249,78 @@ func localDateStrings() (today, month string) {
 	return now.Format("2006-01-02"), now.Format("2006-01")
 }
 
+// scanFile は 1 つの transcript JSONL を集計する。
+func scanFile(filePath, today, month string, pricing map[string]modelPricing, bedrockOnly bool) (daily, monthly float64) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var entry transcriptEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry.Type != "assistant" {
+			continue
+		}
+		if !strings.HasPrefix(entry.Timestamp, month) {
+			continue
+		}
+		if bedrockOnly && !isBedrockEntry(entry) {
+			continue
+		}
+		u := entry.Message.Usage
+		if u.InputTokens == 0 && u.OutputTokens == 0 &&
+			u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0 {
+			continue
+		}
+		cost := calcEntryCost(u, entry.Message.Model, pricing)
+		monthly += cost
+		if strings.HasPrefix(entry.Timestamp, today) {
+			daily += cost
+		}
+	}
+	return
+}
+
 func scanCosts(today, month string, pricing map[string]modelPricing, bedrockOnly bool) (daily, monthly float64) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
 	projectsDir := filepath.Join(home, ".claude", "projects")
-	topEntries, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return
-	}
 
-	for _, proj := range topEntries {
-		if !proj.IsDir() {
-			continue
-		}
-		projPath := filepath.Join(projectsDir, proj.Name())
-		files, err := os.ReadDir(projPath)
+	// プロジェクト配下を再帰的に走査する。メインの transcript は
+	// projects/<proj>/*.jsonl に、サブエージェント分は
+	// projects/<proj>/<session>/subagents/agent-*.jsonl にネストして
+	// 保存されるため、サブエージェントのトークンも集計対象に含める。
+	filepath.WalkDir(projectsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			continue
+			return nil
 		}
-
-		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), ".jsonl") {
-				continue
-			}
-			filePath := filepath.Join(projPath, f.Name())
-
-			info, err := f.Info()
-			if err != nil {
-				continue
-			}
-			if info.ModTime().Format("2006-01") < month {
-				continue
-			}
-
-			func() {
-				file, err := os.Open(filePath)
-				if err != nil {
-					return
-				}
-				defer file.Close()
-
-				scanner := bufio.NewScanner(file)
-				scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-				for scanner.Scan() {
-					line := strings.TrimSpace(scanner.Text())
-					if line == "" {
-						continue
-					}
-					var entry transcriptEntry
-					if err := json.Unmarshal([]byte(line), &entry); err != nil {
-						continue
-					}
-					if entry.Type != "assistant" {
-						continue
-					}
-					if !strings.HasPrefix(entry.Timestamp, month) {
-						continue
-					}
-					if bedrockOnly && !isBedrockEntry(entry) {
-						continue
-					}
-					u := entry.Message.Usage
-					if u.InputTokens == 0 && u.OutputTokens == 0 &&
-						u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0 {
-						continue
-					}
-					cost := calcEntryCost(u, entry.Message.Model, pricing)
-					monthly += cost
-					if strings.HasPrefix(entry.Timestamp, today) {
-						daily += cost
-					}
-				}
-			}()
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
 		}
-	}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if info.ModTime().Format("2006-01") < month {
+			return nil
+		}
+		fd, fm := scanFile(path, today, month, pricing, bedrockOnly)
+		daily += fd
+		monthly += fm
+		return nil
+	})
 	return
 }
 
