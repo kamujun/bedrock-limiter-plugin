@@ -1,7 +1,7 @@
 {
   "name": "bedrock-limiter",
   "description": "Claude Code の Bedrock 利用コストを日次・月次で制限するプラグイン",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": {
     "name": "uzresk"
   }

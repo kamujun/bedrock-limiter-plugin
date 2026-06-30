@@ -57,7 +57,7 @@ Claude Code を Amazon Bedrock 経由で使用するときの**日次・月次�
 ## 使用量確認
 
 ```bash
-PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.3.0
+PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.4.0
 
 # コマンドラインから確認
 "$PLUGIN_ROOT/hooks/bedrock_limiter.sh" --status
@@ -76,6 +76,7 @@ PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.3.0
 ## 注意事項
 
 - Claude Code 経由の Bedrock 呼び出しのみ追跡します（SDK 直接呼び出しは対象外）
+- サブエージェント（Task ツール）が消費したトークンも集計対象に含みます
 - transcript JSONL のタイムスタンプは UTC です
 - 表示コストはあくまで目安です。実際の請求額は [AWS Cost Explorer](https://aws.amazon.com/aws-cost-management/aws-cost-explorer/) で確認してください
 - 料金データの最新値は [AWS Bedrock 料金ページ](https://aws.amazon.com/bedrock/pricing/) を参照してください

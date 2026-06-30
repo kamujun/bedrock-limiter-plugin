@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -248,82 +249,84 @@ func localDateStrings() (today, month string) {
 	return now.Format("2006-01-02"), now.Format("2006-01")
 }
 
-func scanCosts(today, month string, pricing map[string]modelPricing, bedrockOnly bool) (daily, monthly float64) {
+// scanFile は 1 つの transcript JSONL を集計する。
+func scanFile(filePath, today, month string, pricing map[string]modelPricing, bedrockOnly bool) (daily, monthly float64) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var entry transcriptEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			continue
+		}
+		if entry.Type != "assistant" {
+			continue
+		}
+		if !strings.HasPrefix(entry.Timestamp, month) {
+			continue
+		}
+		if bedrockOnly && !isBedrockEntry(entry) {
+			continue
+		}
+		u := entry.Message.Usage
+		if u.InputTokens == 0 && u.OutputTokens == 0 &&
+			u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0 {
+			continue
+		}
+		cost := calcEntryCost(u, entry.Message.Model, pricing)
+		monthly += cost
+		if strings.HasPrefix(entry.Timestamp, today) {
+			daily += cost
+		}
+	}
+	return
+}
+
+// scanCosts は当日・当月のコストを集計する。subDaily / subMonthly は
+// そのうちサブエージェント（Task ツール）が消費した分の内訳。
+func scanCosts(today, month string, pricing map[string]modelPricing, bedrockOnly bool) (daily, monthly, subDaily, subMonthly float64) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
 	projectsDir := filepath.Join(home, ".claude", "projects")
-	topEntries, err := os.ReadDir(projectsDir)
-	if err != nil {
-		return
-	}
 
-	for _, proj := range topEntries {
-		if !proj.IsDir() {
-			continue
-		}
-		projPath := filepath.Join(projectsDir, proj.Name())
-		files, err := os.ReadDir(projPath)
+	// プロジェクト配下を再帰的に走査する。メインの transcript は
+	// projects/<proj>/*.jsonl に、サブエージェント分は
+	// projects/<proj>/<session>/subagents/agent-*.jsonl にネストして
+	// 保存されるため、サブエージェントのトークンも集計対象に含める。
+	filepath.WalkDir(projectsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			continue
+			return nil
 		}
-
-		for _, f := range files {
-			if !strings.HasSuffix(f.Name(), ".jsonl") {
-				continue
-			}
-			filePath := filepath.Join(projPath, f.Name())
-
-			info, err := f.Info()
-			if err != nil {
-				continue
-			}
-			if info.ModTime().Format("2006-01") < month {
-				continue
-			}
-
-			func() {
-				file, err := os.Open(filePath)
-				if err != nil {
-					return
-				}
-				defer file.Close()
-
-				scanner := bufio.NewScanner(file)
-				scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-				for scanner.Scan() {
-					line := strings.TrimSpace(scanner.Text())
-					if line == "" {
-						continue
-					}
-					var entry transcriptEntry
-					if err := json.Unmarshal([]byte(line), &entry); err != nil {
-						continue
-					}
-					if entry.Type != "assistant" {
-						continue
-					}
-					if !strings.HasPrefix(entry.Timestamp, month) {
-						continue
-					}
-					if bedrockOnly && !isBedrockEntry(entry) {
-						continue
-					}
-					u := entry.Message.Usage
-					if u.InputTokens == 0 && u.OutputTokens == 0 &&
-						u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0 {
-						continue
-					}
-					cost := calcEntryCost(u, entry.Message.Model, pricing)
-					monthly += cost
-					if strings.HasPrefix(entry.Timestamp, today) {
-						daily += cost
-					}
-				}
-			}()
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
 		}
-	}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if info.ModTime().Format("2006-01") < month {
+			return nil
+		}
+		fd, fm := scanFile(path, today, month, pricing, bedrockOnly)
+		daily += fd
+		monthly += fm
+		if strings.Contains(filepath.ToSlash(path), "/subagents/") {
+			subDaily += fd
+			subMonthly += fm
+		}
+		return nil
+	})
 	return
 }
 
@@ -361,8 +364,8 @@ func cmdStatus(cfg appConfig, pricing map[string]modelPricing) {
 	today, month := localDateStrings()
 	prevMonth := time.Now().AddDate(0, -1, 0).Format("2006-01")
 
-	daily, monthly := scanCosts(today, month, pricing, cfg.BedrockOnly)
-	_, prevMonthly := scanCosts("", prevMonth, pricing, cfg.BedrockOnly)
+	daily, monthly, subDaily, subMonthly := scanCosts(today, month, pricing, cfg.BedrockOnly)
+	_, prevMonthly, _, _ := scanCosts("", prevMonth, pricing, cfg.BedrockOnly)
 
 	ratio := func(cost, limit float64) float64 {
 		if limit > 0 {
@@ -386,8 +389,10 @@ func cmdStatus(cfg appConfig, pricing map[string]modelPricing) {
 	}
 	fmt.Printf("今日の使用コスト:  $%.4f / $%.2f (%.1f%%)  [%s]\n",
 		daily, cfg.DailyLimitUSD, ratio(daily, cfg.DailyLimitUSD)*100, buildBar(ratio(daily, cfg.DailyLimitUSD), 20))
+	fmt.Printf("  └ うちサブエージェント: $%.4f\n", subDaily)
 	fmt.Printf("今月の使用コスト:  $%.4f / $%.2f (%.1f%%) [%s]\n",
 		monthly, cfg.MonthlyLimitUSD, ratio(monthly, cfg.MonthlyLimitUSD)*100, buildBar(ratio(monthly, cfg.MonthlyLimitUSD), 20))
+	fmt.Printf("  └ うちサブエージェント: $%.4f\n", subMonthly)
 	fmt.Printf("先月の使用コスト:  $%.4f / $%.2f (%.1f%%) [%s]\n",
 		prevMonthly, cfg.MonthlyLimitUSD, ratio(prevMonthly, cfg.MonthlyLimitUSD)*100, buildBar(ratio(prevMonthly, cfg.MonthlyLimitUSD), 20))
 	fmt.Printf("\n設定ファイル: %s\n", configFile())
@@ -396,7 +401,7 @@ func cmdStatus(cfg appConfig, pricing map[string]modelPricing) {
 
 func cmdCheck(cfg appConfig, pricing map[string]modelPricing) {
 	today, month := localDateStrings()
-	daily, monthly := scanCosts(today, month, pricing, cfg.BedrockOnly)
+	daily, monthly, _, _ := scanCosts(today, month, pricing, cfg.BedrockOnly)
 	warnPct := float64(cfg.WarnPercent) / 100.0
 
 	var warnings []string
