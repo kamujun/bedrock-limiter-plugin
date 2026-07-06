@@ -16,9 +16,12 @@ Claude Code を Amazon Bedrock 経由で使用するときの**日次・月次�
 
 ## 前提条件
 
-なし（バイナリ同梱のため追加インストール不要）
+- バイナリは同梱のため追加インストール不要
+- **Windows の場合は [Git for Windows](https://gitforwindows.org/)（Git Bash）のインストールが必須です。** hook は `bedrock_limiter.sh` を Git Bash 上で実行し、その中で OS を判別して Windows 用バイナリを起動します。Git for Windows が未インストールだと Claude Code が PowerShell にフォールバックし、`.sh` を実行できず hook が失敗します
+    - Claude Code が bash を自動検出するため、起動元のターミナル（cmd / PowerShell / Git Bash のいずれ）は問いません。**Git for Windows がインストールされていること**が条件です
+    - bash が自動検出されない場合は `settings.json` の環境変数 `CLAUDE_CODE_GIT_BASH_PATH` に bash.exe のパスを指定してください
 
-対応プラットフォーム: Linux (amd64/arm64)、macOS (amd64/arm64)、Windows (amd64)
+対応プラットフォーム: Linux (amd64/arm64)、macOS (amd64/arm64)、Windows (amd64 / Git for Windows 必須)
 
 ## インストール
 
@@ -65,6 +68,8 @@ PLUGIN_ROOT=~/.claude/plugins/cache/eskyzr/bedrock-limiter/0.4.0
 # 料金キャッシュを手動更新（通常は不要。自動更新されます）
 "$PLUGIN_ROOT/hooks/bedrock_limiter.sh" --update-pricing
 ```
+Windows では Git Bash から実行してください。
+
 
 出力例:
 ```
